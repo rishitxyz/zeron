@@ -8793,6 +8793,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "zeron-t3-client"
+version = "0.3.32"
+dependencies = [
+ "anyhow",
+ "futures",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+ "uuid",
+]
+
+[[package]]
 name = "zeron-term"
 version = "0.3.32"
 dependencies = [

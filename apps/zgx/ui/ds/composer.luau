@@ -108,8 +108,10 @@ export type Props = {
 	on_stop: (() -> ())?,
 	on_escape: (() -> boolean)?,
 	on_attach: (() -> ())?,
+	text_only: boolean?,
 	menus_below: (boolean | () -> boolean)?,
 	project: State<string?>?,
+	project_only: boolean?,
 	projects: ({ Project } | State<{ Project }> | () -> { Project })?,
 	on_new_project: (() -> ())?,
 
@@ -961,6 +963,9 @@ return ui.component(function(props: Props): Node
 		value:set("")
 	end
 	local function send()
+		if disabled() then
+			return
+		end
 		if spoken and spoken.before_send() then
 			return
 		end
@@ -1658,7 +1663,7 @@ return ui.component(function(props: Props): Node
 		if question() then
 			return locale.s(if picked() > 0 then "ds.composer.placeholder.answer_picked" else "ds.composer.placeholder.answer")
 		elseif approval() then
-			return locale.s("ds.composer.placeholder.instead")
+			return if disabled() then "" else locale.s("ds.composer.placeholder.instead")
 		end
 		local own = props.placeholder :: any
 		if own == nil then
@@ -2027,7 +2032,7 @@ return ui.component(function(props: Props): Node
 			left = presented(function(g) return g.controls.leading.left end),
 			bottom = presented(function(g) return g.controls.leading.bottom end),
 			ui.show(function()
-				return not asking()
+				return not props.text_only and not asking()
 			end, attach),
 		},
 		voice_track(),
@@ -2045,7 +2050,7 @@ return ui.component(function(props: Props): Node
 			end, ui.row {
 				items = "center",
 				gap = "$space.2",
-				if spoken then spoken.mic() else mic,
+				if props.text_only then nil elseif spoken then spoken.mic() else mic,
 				ui.show(stopping, stop_button),
 				ui.show(function()
 					return not stopping()
@@ -2172,18 +2177,20 @@ return ui.component(function(props: Props): Node
 					table.unpack(place_line(place)),
 				}
 			end
+			local project_only = props.project_only and props.project ~= nil
+			local picker_label = locale.t(if project_only then "ds.composer.project.label" else "ds.composer.branch.label")
 			local picker = Dropdown {
-				value = props.branch,
-				label = locale.t("ds.composer.branch.label") :: any,
-				search = locale.s("ds.composer.branch.search"),
-				items = (props.branches or {}) :: any,
+				value = if project_only then props.project :: State<string?> else props.branch,
+				label = picker_label :: any,
+				search = locale.s(if project_only then "ds.composer.project.search" else "ds.composer.branch.search"),
+				items = (if project_only then props.projects else props.branches or {}) :: any,
 				empty = props.branches_empty,
 				list_when = in_project,
 				width = 280,
 				corridor = picker_corridor,
-				head = head_node(),
+				head = if project_only then nil else head_node(),
 				trigger = function(menu: Dropdown.Menu): Node
-					return chip(menu, locale.t("ds.composer.branch.label"), {
+					return chip(menu, picker_label, {
 						device = chosen_device,
 						project = chosen_project,
 						in_project = in_project,

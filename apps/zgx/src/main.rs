@@ -44,6 +44,7 @@ mod settings;
 #[cfg(target_os = "macos")]
 mod system_sound;
 mod terminal;
+mod t3;
 mod tool_details;
 mod themes;
 mod transparency;
@@ -141,6 +142,7 @@ enum Screen {
     Intro,
     Onboarding,
     Main,
+    T3,
     Gallery,
     Fixture(String),
 }
@@ -237,6 +239,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "onboarding" => screen = Screen::Onboarding,
             "main" => screen = Screen::Main,
+            "t3" => screen = Screen::T3,
             "gallery" => screen = Screen::Gallery,
             "--inspect" => inspect = true,
             "--zeron-template" | "--safe-mode" => plugins::ask_zeron_template(),
@@ -245,7 +248,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             other => {
                 return Err(format!(
-                    "unknown argument `{other}`: expected intro, onboarding, main, gallery, --inspect, --safe-mode or --zeron-template"
+                    "unknown argument `{other}`: expected intro, onboarding, main, t3, gallery, --inspect, --safe-mode or --zeron-template"
                 )
                 .into());
             }
@@ -292,7 +295,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let options = match screen {
         Screen::Intro => intro_window(),
         Screen::Onboarding => onboarding_window(),
-        Screen::Main => main_window(),
+        Screen::Main | Screen::T3 => main_window(),
         Screen::Gallery | Screen::Fixture(_) => gallery_window(),
     };
     application.window(options).run(move |cx| {
@@ -300,6 +303,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Screen::Intro => intro(cx, inspect),
             Screen::Onboarding => open(cx, "app.luau", inspect),
             Screen::Main => open_main(cx, inspect),
+            Screen::T3 => {
+                let host = script_host(cx, "t3.luau");
+                serve(cx, host, "t3.luau", inspect);
+            }
             Screen::Gallery => open(cx, "gallery.luau", inspect),
             Screen::Fixture(entry) => open(cx, entry, inspect),
         }
@@ -344,7 +351,7 @@ const fn should_watch_script_files() -> bool {
 
 fn dev_launch(args: &[String]) -> bool {
     args.iter().all(|arg| {
-        matches!(arg.as_str(), "intro" | "onboarding" | "main" | "gallery" | "--inspect" | "--zeron-template" | "--safe-mode")
+        matches!(arg.as_str(), "intro" | "onboarding" | "main" | "t3" | "gallery" | "--inspect" | "--zeron-template" | "--safe-mode")
             || (arg.starts_with("fixture=") && arg.ends_with(".luau"))
     })
 }
@@ -367,6 +374,7 @@ fn compile_ahead(screen: &Screen) {
                 .filter(|live| live.join("app.luau").is_file());
             ahead(live.as_deref().unwrap_or(&ui), "app.luau");
         }
+        Screen::T3 => ahead(&ui, "t3.luau"),
         Screen::Gallery => ahead(&ui, "gallery.luau"),
         Screen::Fixture(entry) => ahead(&ui, entry),
     }
@@ -672,7 +680,9 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
     mermaid::install(&host);
     haptics::install(&host);
     heavier_text::install(cx, &host);
-    if entry != "intro.luau" {
+    if entry == "t3.luau" {
+        t3::install(cx, &host);
+    } else if entry != "intro.luau" {
         auth::install(cx, &host);
         agents::install(&host);
         mcp::install(&host);

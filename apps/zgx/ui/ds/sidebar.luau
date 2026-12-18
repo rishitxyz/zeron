@@ -1355,7 +1355,7 @@ return ui.component(function(props: Props): Node
 						cur = cur,
 						hovered = hovered,
 						jump = jump,
-						action = ui.show(
+						action = if not props.on_archive and not props.on_unarchive then nil else ui.show(
 							function(): boolean
 								return on_shelf:get()
 							end,

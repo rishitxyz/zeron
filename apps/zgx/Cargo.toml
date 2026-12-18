@@ -16,6 +16,7 @@ beta = []
 layout_probe = []
 
 [dependencies]
+anyhow = "1"
 lz4_flex = { version = "0.11", default-features = false, features = ["safe-encode", "safe-decode"] }
 zgx = { git = "https://github.com/zeronsh/zgx", rev = "72036e0f9f52f0042011cc0a363ab40b304dac0c" }
 zgx-desktop = { git = "https://github.com/zeronsh/zgx", rev = "72036e0f9f52f0042011cc0a363ab40b304dac0c", features = ["mimalloc", "terminal", "webkitgtk"] }
@@ -42,6 +43,7 @@ libc = "0.2"
 base64 = "0.22"
 zatex = { path = "../../crates/zatex", features = ["bundled"] }
 zeron-theme = { path = "../../crates/theme" }
+zeron-t3-client = { path = "../../crates/t3-client" }
 zeron-preview-label = { path = "../../crates/preview-label" }
 zeron-voice = { path = "../../crates/voice" }
 zeron-cli = { path = "../../crates/cli" }
@@ -51,7 +53,7 @@ zeron-proto = { path = "../../crates/proto" }
 chrono = "0.4"
 serde = "1"
 zeron-update = { path = "../../crates/update" }
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
 json5 = "0.4"
 zeron-visual = { path = "../../crates/visual" }
 zeron-plugin-guard = { path = "../../crates/plugin-guard" }

@@ -10,6 +10,31 @@ GitHub for Cloud.
 Subsystem guides: [Composer](docs/composer.md) · [Plugins](docs/plugins.md) ·
 [Templates](docs/templates.md) · [Themes](docs/themes.md) · [i18n](docs/i18n.md).
 
+## Run Zeron with T3 Code
+
+Start T3 Code locally and make sure the `t3` CLI is on your PATH. With the
+build prerequisites below installed, run this from `apps/zgx`.
+
+```sh
+cargo run --locked -- t3
+```
+
+This development entry point uses Zeron's native Rust window, ZGX controls
+and Luau UI. The Rust [T3 client](../../crates/t3-client/README.md) connects
+to the local server in `T3CODE_HOME` (default `~/.t3`) without starting
+Zeron's engine or requiring a Zeron login. The standard launcher is unchanged.
+
+Choose a T3 project and model in the composer. The first send creates a
+chat with approvals required. Existing chats keep their runtime mode, shown
+in the title bar. Messages, approvals and stops act on the connected T3
+workspace. Sending during a run queues a follow-up. Drafts stay in memory
+while you switch chats. Use Cmd+K to search chats and Cmd+N to start one.
+
+This mode handles text and approval decisions. Use T3 Code to configure
+projects and providers, answer other requests, or view attachments and
+tool details. Use Refresh to reconnect if the connection drops. Check the
+chat before resending a message after a timeout.
+
 ## Running it
 
 **Dev builds talk to Zeron's staging servers, not production.** Signing in
