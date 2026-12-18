@@ -108,7 +108,7 @@ export type Props = {
 	on_stop: (() -> ())?,
 	on_escape: (() -> boolean)?,
 	on_attach: (() -> ())?,
-	text_only: boolean?,
+	hide_dictation: boolean?,
 	menus_below: (boolean | () -> boolean)?,
 	project: State<string?>?,
 	project_only: boolean?,
@@ -153,6 +153,8 @@ export type Props = {
 	chosen: State<{ [string]: boolean }>?,
 	on_pick: ((value: string) -> ())?,
 	on_answer: ((answer: Answer) -> ())?,
+	can_answer: (() -> boolean)?,
+	keep_answer: boolean?,
 	on_back: (() -> ())?,
 	on_close_question: (() -> ())?,
 	approval: State<ask.Approval?>?,
@@ -942,6 +944,7 @@ return ui.component(function(props: Props): Node
 		return n
 	end
 	local function can_answer(): boolean
+		if props.can_answer then return props.can_answer() end
 		return picked() > 0 or has_text()
 	end
 	local function answer()
@@ -960,7 +963,7 @@ return ui.component(function(props: Props): Node
 		if props.on_answer then
 			props.on_answer({ values = values, text = value:peek() })
 		end
-		value:set("")
+		if not props.keep_answer then value:set("") end
 	end
 	local function send()
 		if disabled() then
@@ -1661,6 +1664,7 @@ return ui.component(function(props: Props): Node
 
 	local function placeholder(): string
 		if question() then
+			if (question() :: ask.Question).choices_only then return "" end
 			return locale.s(if picked() > 0 then "ds.composer.placeholder.answer_picked" else "ds.composer.placeholder.answer")
 		elseif approval() then
 			return if disabled() then "" else locale.s("ds.composer.placeholder.instead")
@@ -1867,7 +1871,10 @@ return ui.component(function(props: Props): Node
 				label = locale.t("ds.composer.message"),
 				placeholder = placeholder,
 				placeholder_color = "$text.tertiary",
-				read_only = disabled,
+				read_only = function()
+					local q = question()
+					return disabled() or (q ~= nil and q.choices_only == true)
+				end,
 				absolute = true,
 				left = 0,
 				top = 0,
@@ -1949,8 +1956,8 @@ return ui.component(function(props: Props): Node
 							local o = q.options[tonumber(d) :: number]
 							if o and props.on_pick then
 								props.on_pick(o.value)
+								return true
 							end
-							return true
 						end
 						if e.key == "Escape" then
 							if (q.page or 1) > 1 and props.on_back then
@@ -2032,7 +2039,7 @@ return ui.component(function(props: Props): Node
 			left = presented(function(g) return g.controls.leading.left end),
 			bottom = presented(function(g) return g.controls.leading.bottom end),
 			ui.show(function()
-				return not props.text_only and not asking()
+				return not asking()
 			end, attach),
 		},
 		voice_track(),
@@ -2050,7 +2057,7 @@ return ui.component(function(props: Props): Node
 			end, ui.row {
 				items = "center",
 				gap = "$space.2",
-				if props.text_only then nil elseif spoken then spoken.mic() else mic,
+				if props.hide_dictation then nil elseif spoken then spoken.mic() else mic,
 				ui.show(stopping, stop_button),
 				ui.show(function()
 					return not stopping()

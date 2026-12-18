@@ -1,4 +1,11 @@
 //! Native, loopback-only T3 Code client. No dependency on the Zeron engine.
+mod activity;
+mod attachments;
+pub use activity::{Activity, Detail, display_text};
+pub use attachments::Attachment;
+mod management;
+mod questions;
+pub use questions::{Choice, InputRequest, Question};
 mod rpc;
 mod workspace;
 pub use workspace::{Model, Provider, ProviderStream, Selection, WorkspaceStream};
@@ -32,6 +39,7 @@ pub struct Project {
     pub id: String,
     pub title: String,
     pub workspace_root: String,
+    pub archived_at: Option<String>,
     pub default_model_selection: Option<Selection>,
 }
 
@@ -64,6 +72,8 @@ pub struct History {
     pub runs: Vec<Run>,
     pub runtime_requests: Vec<Request>,
     pub approvals: Vec<Approval>,
+    pub inputs: Vec<InputRequest>,
+    pub activities: Vec<Activity>,
 }
 
 impl History {
@@ -76,6 +86,8 @@ impl History {
             runs: Vec<Run>,
             runtime_requests: Vec<Request>,
             turn_items: Vec<Value>,
+            #[serde(default)]
+            checkpoints: Vec<activity::Checkpoint>,
         }
         let Projection {
             thread,
@@ -83,11 +95,25 @@ impl History {
             runs,
             runtime_requests,
             turn_items,
+            checkpoints,
         } = from_value(projection)?;
+        let mut activities: Vec<_> = checkpoints
+            .into_iter()
+            .filter_map(activity::Checkpoint::activity)
+            .collect();
+        let mut positions = std::collections::HashMap::new();
         let mut approvals = Vec::new();
+        let mut inputs = Vec::new();
         for item in turn_items {
+            if let (Some(id), Some(ordinal)) =
+                (item["messageId"].as_str(), item["ordinal"].as_u64())
+            {
+                positions.insert(id.to_owned(), ordinal);
+            }
             match turn_item(item)? {
+                Some(Event::Activity(work)) => activities.push(*work),
                 Some(Event::Approval(a)) => approvals.push(a),
+                Some(Event::Input(i)) => inputs.push(i),
                 Some(Event::Message(m)) => {
                     if let Some(previous) = messages.iter_mut().find(|old| old.id == m.id) {
                         *previous = m;
@@ -98,12 +124,17 @@ impl History {
                 _ => {}
             }
         }
+        for m in &mut messages {
+            m.ordinal = positions.get(&m.id).copied();
+        }
         Ok(Self {
+            activities,
             thread,
             messages,
             runs,
             runtime_requests,
             approvals,
+            inputs,
         })
     }
 }
@@ -115,6 +146,9 @@ pub struct Message {
     pub role: String,
     pub text: String,
     pub streaming: bool,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+    pub ordinal: Option<u64>,
     pub run_id: Option<String>,
 }
 
@@ -127,7 +161,15 @@ pub struct Run {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct ResponseCapability {
+    #[serde(rename = "type")]
+    pub kind: String,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct Request {
+    #[serde(rename = "responseCapability")]
+    pub capability: Option<ResponseCapability>,
     pub id: String,
     pub kind: String,
     pub status: String,
@@ -154,9 +196,11 @@ pub enum Decision {
 pub enum Event {
     /// Each update replaces the message with this ID, including while streaming.
     Message(Message),
+    Activity(Box<Activity>),
     Run(Run),
     /// An approval is actionable only while its matching request is pending.
     Approval(Approval),
+    Input(InputRequest),
     Request(Request),
     ModelChanged(Selection),
 }
@@ -167,6 +211,9 @@ pub enum Event {
 #[serde(rename_all = "camelCase")]
 struct PartialMessage {
     message_id: String,
+    ordinal: Option<u64>,
+    #[serde(default)]
+    attachments: Vec<Attachment>,
     text: String,
     run_id: Option<String>,
 }
@@ -177,12 +224,19 @@ fn turn_item(item: Value) -> Result<Option<Event>> {
             let m: PartialMessage = from_value(item)?;
             Some(Event::Message(Message {
                 id: m.message_id,
+                ordinal: m.ordinal,
+                attachments: m.attachments,
                 text: m.text,
                 role: "assistant".into(),
                 streaming: true,
                 run_id: m.run_id,
             }))
         }
+        Some(
+            "reasoning" | "command_execution" | "dynamic_tool" | "file_search" | "web_search"
+            | "file_change",
+        ) => Some(Event::Activity(from_value(item)?)),
+        Some("user_input_request") => Some(Event::Input(from_value(item)?)),
         Some("approval_request") => Some(Event::Approval(from_value(item)?)),
         _ => None,
     })
@@ -209,6 +263,11 @@ impl Subscription {
                 Some("message.updated") => return Ok(Event::Message(from_value(payload)?)),
                 Some("run.created" | "run.updated") => return Ok(Event::Run(from_value(payload)?)),
                 Some("runtime-request.updated") => return Ok(Event::Request(from_value(payload)?)),
+                Some("checkpoint.captured") => {
+                    if let Some(work) = from_value::<activity::Checkpoint>(payload)?.activity() {
+                        return Ok(Event::Activity(Box::new(work)));
+                    }
+                }
                 Some("turn-item.updated") => {
                     if let Some(update) = turn_item(payload)? {
                         return Ok(update);
@@ -332,10 +391,22 @@ impl Client {
         selection: Option<&Selection>,
         queue: bool,
     ) -> Result<String> {
+        self.send_attached(thread, text, selection, queue, &[])
+            .await
+    }
+
+    pub async fn send_attached(
+        &self,
+        thread: &str,
+        text: &str,
+        selection: Option<&Selection>,
+        queue: bool,
+        attachments: &[Attachment],
+    ) -> Result<String> {
         let id = Uuid::new_v4().to_string();
         let mut command = json!({
             "type":"message.dispatch", "threadId":thread, "messageId":id,
-            "text":text, "attachments":[], "createdBy":"user", "creationSource":"web",
+            "text":text, "attachments":attachments, "createdBy":"user", "creationSource":"web",
             "dispatchMode":{"type":if queue {"queue_after_active"} else {"start_immediately"}}
         });
         if let Some(selection) = selection {
@@ -391,6 +462,31 @@ mod tests {
         let history = History::decode(data)?;
         assert_eq!(history.messages.len(), 1);
         assert!(!history.messages[0].streaming);
+        Ok(())
+    }
+
+    #[test]
+    fn replay_includes_work_and_attachment_metadata() -> Result<()> {
+        let mut data = snapshot();
+        data["messages"][0]["attachments"] = json!([{"type":"file","name":"note.md","id":"file1","sizeBytes":3,"mimeType":"text/markdown"}]);
+        data["turnItems"] = json!([
+            {"id":"r","runId":"run","ordinal":1,"status":"completed","type":"reasoning","text":"Check the tests"},
+            {"id":"c","runId":"run","ordinal":2,"status":"completed","type":"command_execution","input":"cargo test","exitCode":0,"output":"ok"},
+            {"id":"f","runId":"run","ordinal":3,"status":"completed","type":"file_change","fileName":"test.rs","diffStr":"@@ -1 +1 @@\n-old\n+new"},
+            {"id":"s","runId":"run","ordinal":4,"status":"completed","type":"secret_request","prompt":"never show as work"}
+        ]);
+        let history = History::decode(data)?;
+        assert_eq!(history.messages[0].attachments[0].name, "note.md");
+        assert_eq!(history.activities.len(), 3);
+        assert!(
+            matches!(&history.activities[0].detail,Detail::Reasoning{text} if text=="Check the tests")
+        );
+        assert!(
+            matches!(&history.activities[1].detail,Detail::CommandExecution{input,..} if input=="cargo test")
+        );
+        assert!(
+            matches!(&history.activities[2].detail,Detail::FileChange{file_name,..} if file_name=="test.rs")
+        );
         Ok(())
     }
 

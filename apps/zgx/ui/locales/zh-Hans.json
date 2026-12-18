@@ -724,6 +724,7 @@
         "write": "{n, plural, other {写入了 # 个文件}}",
         "web": "{n, plural, =1 {搜索了网页} other {搜索了 # 次网页}}",
         "todo": "{n, plural, =1 {更新了计划} other {更新了 # 次计划}}",
+        "tool": "{n, plural, other {调用了 # 次工具}}",
         "agent": "{n, plural, other {运行了 # 个子智能体}}"
       },
       "failed": "{n} 个失败",

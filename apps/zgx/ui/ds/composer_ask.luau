@@ -13,6 +13,7 @@ export type Question = {
 	text: string,
 	options: { Option },
 	multi: boolean?,
+	choices_only: boolean?,
 	page: number?,
 	pages: number?,
 }

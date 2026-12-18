@@ -3,7 +3,7 @@
 use anyhow::Result;
 use serde_json::json;
 use std::{fs, net::TcpListener, process::Stdio, time::Duration};
-use zeron_t3_client::{Access, Client, Decision, Event};
+use zeron_t3_client::{Access, Client, Decision, Detail, Event};
 
 #[tokio::test]
 #[ignore = "requires isolated T3 server and scripted provider"]
@@ -66,6 +66,47 @@ async fn exercise() -> Result<()> {
         anyhow::bail!("expected one sandbox project")
     };
     assert_eq!(project.workspace_root, format!("{base}/project"));
+    let other = root.join("other");
+    fs::create_dir(&other)?;
+    let added = client.add_project(&other).await?;
+    assert_eq!(added.workspace_root, other.to_str().unwrap());
+    assert_eq!(
+        client.rename_project(&added.id, "Other").await?.title,
+        "Other"
+    );
+    let model = zeron_t3_client::Selection {
+        instance_id: "codex".into(),
+        model: "gpt-5.4".into(),
+    };
+    assert_eq!(
+        client
+            .set_project_model(&added.id, Some(&model))
+            .await?
+            .default_model_selection,
+        Some(model)
+    );
+    assert!(
+        client
+            .archive_project(&added.id, true)
+            .await?
+            .archived_at
+            .is_some()
+    );
+    assert!(
+        client
+            .workspace()
+            .await?
+            .projects
+            .iter()
+            .any(|p| p.id == added.id && p.archived_at.is_some())
+    );
+    assert!(
+        client
+            .archive_project(&added.id, false)
+            .await?
+            .archived_at
+            .is_none()
+    );
     let id = client
         .create_thread(&project.id, "Test", "codex", "gpt-5.4")
         .await?;
@@ -74,7 +115,17 @@ async fn exercise() -> Result<()> {
     }
     let (snapshot, mut live) = client.watch_thread(&id).await?;
     assert!(snapshot.messages.is_empty());
-    let first = client.send(&id, "ask").await?;
+    let note = root.join("note.md");
+    fs::write(&note, b"test attachment")?;
+    let image = root.join("pixel.gif");
+    let gif =
+        b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
+    fs::write(&image, gif)?;
+    let files = client.upload_files(&[note, image]).await?;
+    let first = client
+        .send_attached(&id, "ask", None, false, &files)
+        .await?;
+    let mut command = false;
     let mut partial = None;
     let mut approval = None;
     let mut request = None;
@@ -82,6 +133,14 @@ async fn exercise() -> Result<()> {
     let mut final_text = false;
     loop {
         match live.next().await? {
+            Event::Activity(a) => {
+                if let Detail::CommandExecution {
+                    exit_code: Some(0), ..
+                } = a.detail
+                {
+                    command = true;
+                }
+            }
             Event::Message(m) if m.role == "assistant" => {
                 if m.streaming && m.text == "hello" {
                     partial = Some(m.id);
@@ -120,8 +179,33 @@ async fn exercise() -> Result<()> {
             request = None;
         }
     }
+    assert!(command, "no completed command");
     assert!(resolved, "approval was never resolved");
     assert!(final_text, "no final reply");
+    client.send(&id, "question").await?;
+    let mut input = None;
+    let mut pending = None;
+    let mut answered = false;
+    loop {
+        match live.next().await? {
+            Event::Input(i) => input = Some(i),
+            Event::Request(r) if r.kind == "user_input" && r.status == "pending" => {
+                pending = Some(r.id)
+            }
+            Event::Run(r) if r.status == "completed" && answered => break,
+            Event::Run(r) if r.status == "failed" => anyhow::bail!("provider rejected the answer"),
+            _ => {}
+        }
+        if !answered && let (Some(i), Some(req)) = (&input, &pending) {
+            assert_eq!(&i.request_id, req);
+            assert_eq!(i.questions[0].question, "Which color?");
+            let history = client.thread(&id).await?;
+            assert!(history.inputs.iter().any(|q| &q.request_id == req));
+            let answers = json!({"color":"Blue","name":"Sky"});
+            client.answer(&id, i, answers.as_object().unwrap()).await?;
+            answered = true;
+        }
+    }
     let second = client.send(&id, "wait").await?;
     let mut interrupted = false;
     loop {
@@ -143,8 +227,49 @@ async fn exercise() -> Result<()> {
     let reader = Client::local(base, Access::ReadOnly).await?;
     let history = reader.thread(&id).await?;
     assert!(history.messages.iter().any(|m| m.text == "hello declined"));
+    let attached = history.messages.iter().find(|m| m.id == first).unwrap();
+    assert_eq!(attached.attachments[0].name, "note.md");
+    let picture = attached
+        .attachments
+        .iter()
+        .find(|file| file.kind == "image")
+        .unwrap();
+    assert_eq!(reader.attachment_image(&picture.id).await?, gif);
+    assert!(
+        history
+            .activities
+            .iter()
+            .any(|a| matches!(&a.detail,Detail::Reasoning{text} if text=="Checking the fixture"))
+    );
+    assert!(
+        history.activities.iter().any(
+            |a| matches!(&a.detail,Detail::FileChange{file_name,..} if file_name=="example.rs")
+        )
+    );
+    let work = history
+        .activities
+        .iter()
+        .find(|a| matches!(a.detail, Detail::CommandExecution { .. }))
+        .unwrap();
+    assert!(reader.tool_output(&id, &work.id).await?.contains("sample"));
     let err = reader.send(&id, "blocked").await.unwrap_err();
     assert!(err.to_string().contains("orchestration:operate"), "{err}");
+    client.rename_thread(&id, "Renamed").await?;
+    client.archive_thread(&id, true).await?;
+    while workspace.threads.iter().any(|t| t.id == id) {
+        updates.update(&mut workspace).await?;
+    }
+    assert!(
+        client
+            .archived_threads()
+            .await?
+            .iter()
+            .any(|t| t.id == id && t.title == "Renamed")
+    );
+    client.archive_thread(&id, false).await?;
+    while !workspace.threads.iter().any(|t| t.id == id) {
+        updates.update(&mut workspace).await?;
+    }
     server.kill().await?;
     Ok(())
 }

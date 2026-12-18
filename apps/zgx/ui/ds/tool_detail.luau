@@ -1044,6 +1044,7 @@ local function diff_line(l: Line): Node
 end
 
 local function diff_view(d: Diff, hide_header: boolean): Node
+	local viewport = ui.ref()
 	local rows: { Node } = {}
 	if type(d.lines) == "table" then
 		for _, l in d.lines do
@@ -1055,7 +1056,7 @@ local function diff_view(d: Diff, hide_header: boolean): Node
 	local has_head = not hide_header and type(d.path) == "string" and d.path ~= ""
 	return ui.column {
 		w_full = true,
-		class = "tool-diff",
+		class = "tool-diff", ref = viewport,
 		label = if type(d.path) == "string" and d.path ~= ""
 			then locale.t("ds.tool_detail.diff_of", { path = d.path })
 			else locale.t("ds.tool_detail.diff_of_file"),
@@ -1099,14 +1100,14 @@ local function diff_view(d: Diff, hide_header: boolean): Node
 					w_full = true,
 					fade_x = { 16, 32 },
 					fade_overflow = true,
-					ui.column { w_full = true, py = "$space.2", table.unpack(rows) },
+					ui.column { min_w = function() return viewport.width or 0 end, py = "$space.2", table.unpack(rows) },
 				},
 			}
 			else ui.scroll_x {
 				w_full = true,
 				fade_x = { 16, 32 },
 				fade_overflow = true,
-				ui.column { w_full = true, py = "$space.2", table.unpack(rows) },
+				ui.column { min_w = function() return viewport.width or 0 end, py = "$space.2", table.unpack(rows) },
 			},
 		more_line(d.more),
 	}

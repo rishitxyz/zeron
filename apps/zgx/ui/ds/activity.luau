@@ -11,7 +11,7 @@ local FoldButton = require("@self/fold_button")
 local Tooltip = require("@self/tooltip")
 local motion = require("@self/motion")
 
-export type Kind = "exec" | "read" | "edit" | "write" | "search" | "glob" | "web" | "todo" | "agent" | "thought" | "cloud" | "git"
+export type Kind = "exec" | "read" | "edit" | "write" | "search" | "glob" | "web" | "todo" | "agent" | "tool" | "thought" | "cloud" | "git"
 export type Tool = {
 	id: string,
 	kind: Kind,
@@ -64,6 +64,7 @@ local GLYPH: { [Kind]: Icon.Name } = {
 	web = "global",
 	todo = "checklist",
 	agent = "side-chat",
+	tool = "terminal",
 	thought = "chat-round-line",
 	cloud = "cloud",
 	git = "git-branch",
@@ -104,6 +105,7 @@ local PHRASES: { { kind: Kind, key: string } } = {
 	{ kind = "web", key = "ds.activity.phrase.web" },
 	{ kind = "todo", key = "ds.activity.phrase.todo" },
 	{ kind = "agent", key = "ds.activity.phrase.agent" },
+	{ kind = "tool", key = "ds.activity.phrase.tool" },
 }
 
 local function summary(tools: { Tool }): string

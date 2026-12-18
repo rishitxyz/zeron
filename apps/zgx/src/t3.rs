@@ -1,12 +1,21 @@
 //! T3 mode runs a single connection off the ZGX UI thread. Only the built-in
 //! T3 screen receives these actions. No Zeron engine or plugin host is started.
+mod activity;
+mod assets;
+mod transcript;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
-use std::{collections::HashMap, env, path::PathBuf, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    env,
+    path::PathBuf,
+    time::Duration,
+};
 use tokio::sync::{mpsc, oneshot};
 use zeron_t3_client::{
-    Access, Approval, Client, Decision, Event, History, Message, Provider, Request, Run, Selection, Subscription, Workspace,
+    Access, Activity, Approval, Client, Decision, Event, History, InputRequest, Message, Provider, Request, Run, Selection,
+    Subscription, Workspace,
 };
 use zgx_desktop::WindowContext;
 use zgx_script::{ScriptHost, Value};
@@ -16,12 +25,43 @@ use crate::plugins::json_value;
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 enum Action {
+    AddProject {
+        path: PathBuf,
+    },
+    RenameProject {
+        project: String,
+        title: String,
+    },
+    ProjectModel {
+        project: String,
+        model: Option<Selection>,
+    },
+    ArchiveProject {
+        project: String,
+        archived: bool,
+    },
+    Rename {
+        thread: String,
+        title: String,
+    },
+    Archive {
+        thread: String,
+        archived: bool,
+    },
+    Archived,
+    Answer {
+        thread: String,
+        request: String,
+        answers: serde_json::Map<String, Json>,
+    },
     Send {
         project: String,
         thread: Option<String>,
         text: String,
         model: Selection,
         queue: bool,
+        #[serde(default)]
+        files: Vec<PathBuf>,
     },
     Stop {
         thread: String,
@@ -36,19 +76,34 @@ enum Action {
 
 enum Input {
     Open(String),
+    Read(assets::Read, oneshot::Sender<Result<String>>),
     Refresh,
     Call(Action, oneshot::Sender<Result<Json>>),
 }
 
 enum Update {
     State(&'static str, Json),
-    History(String, Vec<Message>),
+    History(String, Vec<Message>, Vec<Activity>, HashSet<String>),
+    DiffReady(String, String),
+    Activity(String, Box<Activity>),
     Message(String, Message),
 }
 
 pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     let (tx, rx) = mpsc::channel(32);
     let (out, mut updates) = mpsc::channel(64);
+    assets::install(host, tx.clone());
+    let dialogs = cx.dialogs.clone();
+    host.async_action("t3.folder", move |_| {
+        let dialogs = dialogs.clone();
+        async move {
+            let folder = dialogs
+                .open_folder(zgx_desktop::FileDialogOptions::new("Add project to T3"))
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(folder.map_or(Value::Nil, |path| Value::from(path.to_string_lossy().as_ref())))
+        }
+    });
     let open = tx.clone();
     host.action("t3.open", move |id| {
         let _ = open.try_send(Input::Open(crate::auth::text(&id)));
@@ -71,53 +126,28 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     let messages = host.shared("t3.messages", Value::List(Default::default()));
     cx.tasks.spawn(async move {
         let mut current = String::new();
-        let mut indices = HashMap::new();
-        let mut prompt = None;
+        let mut transcript = transcript::Transcript::default();
         while let Some(update) = updates.recv().await {
             match update {
                 Update::State(key, data) => {
-                    if key == "chat" {
-                        let next = data["prompt"].as_str().map(str::to_owned);
-                        if prompt != next {
-                            prompt = next;
-                            let mut rows = messages.with_untracked(|v| v.list().to_vec());
-                            mark_waiting(rows.last_mut(), prompt.as_deref());
-                            messages.set(Value::List(rows.into()));
-                        }
-                    }
                     if let Some((_, state)) = states.iter().find(|(name, _)| *name == key) {
                         state.set(json_value(&data));
                     }
-                }
-                Update::History(id, rows) => {
-                    current = id;
-                    indices.clear();
-                    let list = rows
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, m)| {
-                            let value = message_value(&m);
-                            indices.insert(m.id, i);
-                            value
-                        })
-                        .collect();
-                    messages.set(Value::List(list));
-                }
-                Update::Message(id, m) if id == current => {
-                    let mut rows = messages.with_untracked(|v| v.list().to_vec());
-                    let value = message_value(&m);
-                    if let Some(index) = indices.get(&m.id) {
-                        rows[*index] = value;
-                    } else {
-                        mark_waiting(rows.last_mut(), None);
-                        indices.insert(m.id, rows.len());
-                        rows.push(value);
+                    if key != "chat" {
+                        continue;
                     }
-                    mark_waiting(rows.last_mut(), prompt.as_deref());
-                    messages.set(Value::List(rows.into()));
+                    transcript.state(&data);
                 }
-                _ => {}
+                Update::History(id, rows, work, diff_runs) => {
+                    current = id.clone();
+                    transcript = transcript::Transcript::history(id, rows, work, diff_runs);
+                }
+                Update::DiffReady(id, run) if id == current => transcript.diff_ready(run),
+                Update::Message(id, m) if id == current => transcript.message(m),
+                Update::Activity(id, a) if id == current => transcript.tool(*a),
+                _ => continue,
             }
+            messages.set(transcript.value());
         }
     });
     std::thread::spawn(move || {
@@ -146,15 +176,6 @@ fn mark_waiting(last: Option<&mut Value>, prompt: Option<&str>) {
     }
 }
 
-fn message_value(m: &Message) -> Value {
-    Value::record([
-        ("id", Value::from(m.id.as_str())),
-        ("role", Value::from(m.role.as_str())),
-        ("text", Value::from(m.text.as_str())),
-        ("streaming", Value::Bool(m.streaming)),
-    ])
-}
-
 type Output = mpsc::Sender<Update>;
 
 async fn publish(out: &Output, name: &'static str, data: Json) -> Result<()> {
@@ -165,10 +186,11 @@ async fn publish(out: &Output, name: &'static str, data: Json) -> Result<()> {
 
 async fn supervise(mut input: mpsc::Receiver<Input>, out: Output) {
     let mut selected = String::new();
+    let cache = tempfile::tempdir().ok().map(std::sync::Arc::new);
     while !out.is_closed() {
         let _ = publish(&out, "connection", json!({"connecting":true})).await;
         let started = std::time::Instant::now();
-        match session(&mut input, &out, &mut selected).await {
+        match session(&mut input, &out, &mut selected, &cache).await {
             Ok(()) if input.is_closed() => break,
             Ok(()) => continue,
             // A short-lived session can expire while a conversation is open.
@@ -181,6 +203,9 @@ async fn supervise(mut input: mpsc::Receiver<Input>, out: Output) {
                         None => return,
                         Some(Input::Refresh) => break,
                         Some(Input::Open(id)) => selected = id,
+                        Some(Input::Read(_, reply)) => {
+                            let _ = reply.send(Err(anyhow::anyhow!("Reconnect to T3 first")));
+                        }
                         Some(Input::Call(_, reply)) => {
                             let _ = reply.send(Err(anyhow::anyhow!("Reconnect to T3 first")));
                         }
@@ -191,7 +216,12 @@ async fn supervise(mut input: mpsc::Receiver<Input>, out: Output) {
     }
 }
 
-async fn session(input: &mut mpsc::Receiver<Input>, out: &Output, selected: &mut String) -> Result<()> {
+async fn session(
+    input: &mut mpsc::Receiver<Input>,
+    out: &Output,
+    selected: &mut String,
+    cache: &Option<std::sync::Arc<tempfile::TempDir>>,
+) -> Result<()> {
     let base = env::var_os("T3CODE_HOME")
         .map(PathBuf::from)
         .or_else(|| env::home_dir().map(|home| home.join(".t3")))
@@ -213,8 +243,15 @@ async fn session(input: &mut mpsc::Receiver<Input>, out: &Output, selected: &mut
                     *selected = id;
                     active = open(&client, out, selected).await?;
                 }
+                Some(Input::Read(read, reply)) => {
+                    let client = client.clone();
+                    let cache = cache.clone();
+                    tokio::spawn(async move {
+                        let _ = reply.send(read.load(client, cache).await);
+                    });
+                }
                 Some(Input::Call(action, reply)) => {
-                    let result = dispatch(&client, active.as_ref(), action).await;
+                    let result = dispatch(&client, &workspace, active.as_ref(), action).await;
                     let _ = reply.send(result);
                 }
             },
@@ -232,13 +269,27 @@ async fn session(input: &mut mpsc::Receiver<Input>, out: &Output, selected: &mut
             event = async { active.as_mut().unwrap().events.next().await }, if active.is_some() => {
                 let chat = active.as_mut().unwrap();
                 match event? {
+                    Event::Activity(a) => {
+                        out.send(Update::Activity(selected.clone(), a)).await
+                            .map_err(|_| anyhow::anyhow!("window closed"))?;
+                        continue;
+                    }
                     Event::Message(m) => {
                         out.send(Update::Message(selected.clone(), m)).await
                             .map_err(|_| anyhow::anyhow!("window closed"))?;
                         continue;
                     }
-                    Event::Run(r) => chat.run(r),
+                    Event::Run(r) => {
+                        if supports_diff(&r) {
+                            out.send(Update::DiffReady(selected.clone(), r.id.clone())).await
+                                .map_err(|_| anyhow::anyhow!("window closed"))?;
+                        }
+                        chat.run(r);
+                    }
                     Event::Request(r) => chat.request(r),
+                    Event::Input(i) => {
+                        chat.inputs.insert(i.request_id.clone(), i);
+                    }
                     Event::Approval(a) => {
                         chat.approvals.insert(a.request_id.clone(), a);
                     }
@@ -285,7 +336,7 @@ fn projects(workspace: &Workspace) -> Json {
             .map(|p| {
                 let mut sessions = grouped.remove(&p.id).unwrap_or_default();
                 sessions.sort_by_key(|s| std::cmp::Reverse(s["time"].as_i64()));
-                json!({"id":p.id,"name":p.title,"path":p.workspace_root,"sessions":sessions,
+                json!({"id":p.id,"name":p.title,"path":p.workspace_root,"sessions":sessions,"archived":p.archived_at.is_some(),
             "here":here.is_some_and(|v|v.id==p.id),"model":p.default_model_selection})
             })
             .collect(),
@@ -293,6 +344,15 @@ fn projects(workspace: &Workspace) -> Json {
 }
 
 fn catalog(providers: Vec<Provider>) -> Json {
+    let statuses: Vec<_> = providers
+        .iter()
+        .map(|p| {
+            json!({
+                "label":p.display_name.as_ref().unwrap_or(&p.instance_id),
+                "status": if !p.enabled {"disabled"} else if !p.installed {"not installed"} else {p.status.as_str()}
+            })
+        })
+        .collect();
     let mut harnesses = Vec::new();
     let mut models = Vec::new();
     for p in providers
@@ -310,7 +370,7 @@ fn catalog(providers: Vec<Provider>) -> Json {
                 "harness":p.instance_id,"default":m.is_default,"slug":m.slug}));
         }
     }
-    json!({"harnesses":harnesses,"models":models})
+    json!({"harnesses":harnesses,"models":models,"providers":statuses})
 }
 
 struct Chat {
@@ -320,7 +380,8 @@ struct Chat {
     active: Option<String>,
     prompt: Option<String>,
     failed: bool,
-    pending: Vec<String>,
+    pending: Vec<Request>,
+    inputs: HashMap<String, InputRequest>,
     approvals: HashMap<String, Approval>,
 }
 
@@ -343,14 +404,21 @@ impl Chat {
     }
 
     fn request(&mut self, request: Request) {
-        self.pending.retain(|id| *id != request.id);
+        self.pending.retain(|r| r.id != request.id);
         if request.status == "pending" {
-            self.pending.push(request.id);
+            self.pending.push(request);
         }
     }
 
+    fn input(&self) -> Option<&InputRequest> {
+        self.pending
+            .iter()
+            .filter(|r| r.kind == "user_input" && r.capability.as_ref().is_none_or(|c| c.kind != "not_resumable"))
+            .find_map(|r| self.inputs.get(&r.id).filter(|i| !i.questions.is_empty()))
+    }
+
     async fn publish(&self, out: &Output) -> Result<()> {
-        let approval = self.pending.iter().find_map(|id| self.approvals.get(id)).map(|a| {
+        let approval = self.pending.iter().find_map(|r| self.approvals.get(&r.id)).map(|a| {
             json!({"id":a.request_id,"title":format!("Approve {}?",a.request_kind),
                 "command":a.prompt,"detail":a.reason})
         });
@@ -358,16 +426,21 @@ impl Chat {
             out,
             "chat",
             json!({"id":self.id,"model":self.model,"run":self.active,"prompt":self.prompt,"approval":approval,
-            "pending":!self.pending.is_empty(),"failed":self.failed}),
+            "input":if approval.is_none() {self.input()} else {None}, "pending":!self.pending.is_empty(),"failed":self.failed}),
         )
         .await
     }
 }
 
+// T3 can retain stats for failed runs, but getTurnDiff excludes them.
+fn supports_diff(run: &Run) -> bool {
+    matches!(run.status.as_str(), "completed" | "interrupted" | "cancelled")
+}
+
 async fn open(client: &Client, out: &Output, id: &str) -> Result<Option<Chat>> {
     publish(out, "chat", Json::Null).await?;
     if id.is_empty() {
-        out.send(Update::History(String::new(), vec![]))
+        out.send(Update::History(String::new(), vec![], vec![], HashSet::new()))
             .await
             .map_err(|_| anyhow::anyhow!("window closed"))?;
         return Ok(None);
@@ -379,6 +452,8 @@ async fn open(client: &Client, out: &Output, id: &str) -> Result<Option<Chat>> {
             runs,
             runtime_requests,
             approvals,
+            inputs,
+            activities,
         },
         events,
     ) = match client.watch_thread(id).await {
@@ -396,36 +471,94 @@ async fn open(client: &Client, out: &Output, id: &str) -> Result<Option<Chat>> {
         prompt: None,
         failed: false,
         pending: vec![],
+        inputs: inputs.into_iter().map(|i| (i.request_id.clone(), i)).collect(),
         approvals: approvals.into_iter().map(|a| (a.request_id.clone(), a)).collect(),
     };
+    let diff_runs = runs.iter().filter(|r| supports_diff(r)).map(|r| r.id.clone()).collect();
     for run in runs {
         chat.run(run);
     }
     for request in runtime_requests {
         chat.request(request);
     }
-    out.send(Update::History(id.to_owned(), messages))
+    out.send(Update::History(id.to_owned(), messages, activities, diff_runs))
         .await
         .map_err(|_| anyhow::anyhow!("window closed"))?;
     chat.publish(out).await?;
     Ok(Some(chat))
 }
 
-async fn dispatch(client: &Client, active: Option<&Chat>, action: Action) -> Result<Json> {
+async fn dispatch(client: &Client, workspace: &Workspace, active: Option<&Chat>, action: Action) -> Result<Json> {
     let current = |id: &str| {
         active
             .filter(|chat| chat.id == id)
             .context("Open this thread again before continuing")
     };
     match action {
+        Action::AddProject { path } => {
+            let root = tokio::fs::canonicalize(path).await.context("Cannot open that folder")?;
+            if let Some(p) = workspace
+                .projects
+                .iter()
+                .find(|p| root == std::path::Path::new(&p.workspace_root))
+            {
+                ensure!(p.archived_at.is_none(), "Restore this project from the archive first");
+                return Ok(json!({"id":p.id}));
+            }
+            let project = client.add_project(&root).await?;
+            return Ok(json!({"id":project.id}));
+        }
+        Action::RenameProject { project, title } => {
+            client.rename_project(&project, &title).await?;
+        }
+        Action::ProjectModel { project, model } => {
+            client.set_project_model(&project, model.as_ref()).await?;
+        }
+        Action::ArchiveProject { project, archived } => {
+            client.archive_project(&project, archived).await?;
+        }
+        Action::Rename { thread, title } => client.rename_thread(&thread, &title).await?,
+        Action::Archive { thread, archived } => {
+            if archived && let Some(t) = workspace.threads.iter().find(|t| t.id == thread) {
+                ensure!(
+                    t.active_run_id.is_none() && t.pending_runtime_request.is_none(),
+                    "Finish the current run before archiving this chat"
+                );
+            }
+            client.archive_thread(&thread, archived).await?;
+        }
+        Action::Archived => {
+            let mut chats = client.archived_threads().await?;
+            chats.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+            let list: Vec<_> = chats
+                .into_iter()
+                .map(|t| json!({"id":t.id,"title":t.title,"project":t.project_id}))
+                .collect();
+            return Ok(json!({"chats":list}));
+        }
+        Action::Answer {
+            thread,
+            request,
+            answers,
+        } => {
+            let input = current(&thread)?
+                .input()
+                .filter(|i| i.request_id == request)
+                .context("This question is no longer pending")?;
+            client.answer(&thread, input, &answers).await?;
+        }
         Action::Send {
             project,
             thread,
             text,
             model,
             queue,
+            files,
         } => {
-            ensure!(!text.trim().is_empty(), "Write a message first");
+            ensure!(
+                !text.trim().is_empty() || !files.is_empty(),
+                "Write a message or attach a file first"
+            );
             if let Some(id) = thread {
                 let chat = current(&id)?;
                 ensure!(
@@ -433,14 +566,28 @@ async fn dispatch(client: &Client, active: Option<&Chat>, action: Action) -> Res
                     "Thread activity changed. Check the conversation and send again."
                 );
                 let changed = (model != chat.model).then_some(&model);
-                client.send_with(&id, &text, changed, queue).await?;
+                let attachments = client.upload_files(&files).await?;
+                client.send_attached(&id, &text, changed, queue, &attachments).await?;
                 return Ok(json!({"id":id}));
             }
-            let title: String = text.trim().lines().next().unwrap().chars().take(80).collect();
+            let attachments = client.upload_files(&files).await?;
+            let title: String = text
+                .trim()
+                .lines()
+                .next()
+                .or_else(|| attachments.first().map(|f| f.name.as_str()))
+                .unwrap_or("New chat")
+                .chars()
+                .take(80)
+                .collect();
             let id = client
                 .create_thread(&project, &title, &model.instance_id, &model.model)
                 .await?;
-            let error = client.send(&id, &text).await.err().map(|e| e.to_string());
+            let error = client
+                .send_attached(&id, &text, None, false, &attachments)
+                .await
+                .err()
+                .map(|e| e.to_string());
             return Ok(json!({"id":id,"error":error}));
         }
         Action::Stop { thread, run } => {
@@ -449,7 +596,7 @@ async fn dispatch(client: &Client, active: Option<&Chat>, action: Action) -> Res
         }
         Action::Respond { thread, request, accept } => {
             let chat = current(&thread)?;
-            if !chat.pending.contains(&request) || !chat.approvals.contains_key(&request) {
+            if !chat.pending.iter().any(|r| r.id == request) || !chat.approvals.contains_key(&request) {
                 bail!("This approval is no longer pending");
             }
             client
@@ -461,95 +608,4 @@ async fn dispatch(client: &Client, active: Option<&Chat>, action: Action) -> Res
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::{cell::RefCell, rc::Rc};
-    use zgx_script::testing::TestApp;
-
-    #[test]
-    fn native_composer_moves_with_navigation_and_preserves_unsent_text() {
-        let calls = Rc::new(RefCell::new(Vec::new()));
-        let mut app = TestApp::new(|runtime| {
-            let entry = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/t3.luau");
-            let host =
-                crate::plugins::lend_design_system(ScriptHost::new(runtime, &entry).limits(crate::script_limits()), &entry);
-            host.shared("t3.connection", json_value(&json!({"ready":true})));
-            host.shared(
-                "t3.projects",
-                json_value(&json!([{
-                    "id":"p", "name":"Project", "path":"/project", "here":true,
-                    "sessions":[{"id":"a","title":"Test chat","mode":"approval-required"}]
-                }])),
-            );
-            host.shared(
-                "t3.catalog",
-                json_value(&json!({
-                    "models":[{"value":"codex/model","slug":"model","label":"Model","harness":"codex"}],
-                    "harnesses":[{"id":"codex","label":"Codex","mark":"openai"}]
-                })),
-            );
-            host.action("t3.open", |_| {});
-            host.action("t3.refresh", |_| {});
-            let calls = calls.clone();
-            host.async_action("t3.command", move |v| {
-                calls.borrow_mut().push(serde_json::from_str::<Json>(&v.to_json()).unwrap());
-                async { Ok(Value::Nil) }
-            });
-            host
-        });
-        app.ui.scene.borrow_mut().resize(1200., 800.);
-        app.frames(45);
-        assert_eq!(app.error(), None);
-        let editor = app.find("role:textbox").unwrap();
-        let center = app.ui.scene.borrow().transformed_bounds(editor);
-        assert!(center.y > 200. && center.y < 500., "{center:?}");
-        app.fill("role:textbox", "unfinished");
-        app.click("role:button \"Test chat\"");
-        app.host.shared("t3.chat", Value::Nil).set(json_value(&json!({
-            "id":"a","model":{"instanceId":"codex","model":"model"}
-        })));
-        app.frames(45);
-        assert_eq!(app.error(), None);
-        assert_eq!(app.find("role:textbox"), Some(editor));
-        let dock = app.ui.scene.borrow().transformed_bounds(editor);
-        assert!(dock.y > 600., "{dock:?}");
-        app.fill("role:textbox", "hello");
-        app.click("role:button \"Send message\"");
-        app.frames(5);
-        assert_eq!(
-            &*calls.borrow(),
-            &[json!({"op":"send","thread":"a","project":"p","text":"hello",
-            "model":{"instanceId":"codex","model":"model"},"queue":false})]
-        );
-        let chat = app.host.shared("t3.chat", Value::Nil);
-        chat.set(json_value(&json!({
-            "id":"a","model":{"instanceId":"codex","model":"model"},"run":"run1",
-            "approval":{"id":"req","title":"Approve command?","command":"echo test"}
-        })));
-        app.frames(30);
-        app.click("role:button \"Deny\"");
-        app.frames(5);
-        assert_eq!(
-            calls.borrow()[1],
-            json!({"op":"respond","thread":"a","request":"req","accept":false})
-        );
-        chat.set(json_value(&json!({
-            "id":"a","model":{"instanceId":"codex","model":"model"},"run":"run1"
-        })));
-        app.frames(30);
-        app.fill("role:textbox", "follow up");
-        app.click("role:button \"Queue message\"");
-        app.frames(15);
-        assert_eq!(calls.borrow()[2]["queue"], true);
-        app.click("role:button \"Stop\"");
-        app.frames(5);
-        assert_eq!(calls.borrow()[3], json!({"op":"stop","thread":"a","run":"run1"}));
-        app.click("role:button \"New chat\"");
-        app.frames(45);
-        assert_eq!(
-            app.ui.editor_within(editor).unwrap().editor.borrow().text().as_ref(),
-            "unfinished"
-        );
-        assert_eq!(app.error(), None);
-    }
-}
+mod tests;

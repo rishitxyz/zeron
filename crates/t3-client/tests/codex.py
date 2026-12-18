@@ -36,7 +36,11 @@ for line in sys.stdin:
     method = frame.get("method")
     params = frame.get("params", {})
     if method is None:
-        if frame.get("result", {}).get("decision") == "decline":
+        if frame["id"] == 98:
+            answers = frame.get("result", {}).get("answers", {})
+            ok = answers == {"color": {"answers": ["Blue"]}, "name": {"answers": ["Sky"]}}
+            finish("completed" if ok else "failed")
+        elif frame.get("result", {}).get("decision") == "decline":
             agent_text(" declined")
             notify("item/completed", turnId=turn["id"], item=item, completedAtMs=2000)
             finish("completed")
@@ -74,13 +78,33 @@ for line in sys.stdin:
                     error=None, startedAt=1, completedAt=None, durationMs=None)
         reply(turn=turn)
         notify("turn/started", turn=turn)
-        if any(part.get("text", "").endswith("ask") for part in params["input"]):
+        if any("ask" in part.get("text", "") for part in params["input"]):
+            thought = dict(type="reasoning", id="summary", summary=["Checking the fixture"], content=[])
+            notify("item/started", turnId=turn["id"], item=dict(thought, summary=[]), startedAtMs=1000)
+            notify("item/completed", turnId=turn["id"], item=thought, completedAtMs=1100)
+            command = dict(type="commandExecution", id="cmd-demo", command="echo sample",
+                           cwd=os.getcwd(), status="inProgress", commandActions=[], source="agent", processId=None,
+                           aggregatedOutput=None, exitCode=None, durationMs=None)
+            notify("item/started", turnId=turn["id"], item=command, startedAtMs=1200)
+            notify("item/completed", turnId=turn["id"],
+                   item=dict(command, status="completed", aggregatedOutput="sample", exitCode=0, durationMs=20), completedAtMs=1220)
+            change = dict(type="fileChange", id="edit-demo", status="inProgress",
+                          changes=[dict(path="example.rs", kind=dict(type="update",move_path=None),
+                                        diff="@@ -1 +1 @@\n-before\n+after\n")])
+            notify("item/started", turnId=turn["id"], item=change, startedAtMs=1230)
+            notify("item/completed", turnId=turn["id"],item=dict(change,status="completed"), completedAtMs=1250)
             item = dict(type="agentMessage", id="greeting", text="")
             notify("item/started", turnId=turn["id"], item=item, startedAtMs=1000)
             agent_text("hello")
             send(id=97, method="item/commandExecution/requestApproval",
                  params=dict(threadId=thread, turnId=turn["id"], itemId="cmd",
                              command="echo sandbox", cwd=os.getcwd(), startedAtMs=1500))
+        elif any("question" in part.get("text", "") for part in params["input"]):
+            send(id=98, method="item/tool/requestUserInput",
+                 params=dict(threadId=thread, turnId=turn["id"], itemId="question-demo", isBlocking=True,
+                             questions=[dict(id="color", header="Color", question="Which color?",
+                                             options=[dict(label="Blue", description="Ocean")]),
+                                        dict(id="name", header="Name", question="What name?", options=None)]))
     elif method == "turn/interrupt":
         reply()
         finish("interrupted")

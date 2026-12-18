@@ -566,6 +566,7 @@ return {
 	["ds.activity.phrase.write"] = "{n, plural, one {wrote 1 file} other {wrote # files}}",
 	["ds.activity.phrase.web"] = "{n, plural, one {searched the web} other {searched the web # times}}",
 	["ds.activity.phrase.todo"] = "{n, plural, one {updated the plan} other {updated the plan # times}}",
+	["ds.activity.phrase.tool"] = "{n, plural, one {called 1 tool} other {called # tools}}",
 	["ds.activity.phrase.agent"] = "{n, plural, one {ran a subagent} other {ran # subagents}}",
 	["ds.activity.failed"] = "{n} failed",
 	["ds.activity.show_fewer_lines"] = "Show fewer lines",

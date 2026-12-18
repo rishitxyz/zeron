@@ -30,10 +30,34 @@ in the title bar. Messages, approvals and stops act on the connected T3
 workspace. Sending during a run queues a follow-up. Drafts stay in memory
 while you switch chats. Use Cmd+K to search chats and Cmd+N to start one.
 
-This mode handles text and approval decisions. Use T3 Code to configure
-projects and providers, answer other requests, or view attachments and
-tool details. Use Refresh to reconnect if the connection drops. Check the
-chat before resending a message after a timeout.
+Expand an activity summary to inspect the reasoning summaries, commands,
+searches and edits T3 reports. Open a tool to see its recorded output.
+Expand the changed-file count for per-file totals and choose **Show full
+diff** when T3 has a patch for the turn.
+
+Use the attachment button, drop files into the chat or paste an image.
+Files stay with the draft and upload when you send. You can attach up to
+100 non-empty files. PNG, JPEG, GIF and WebP images are limited to 10 MiB
+each and 80 MiB combined. Other files are limited to 50 MiB each. Click
+a sent image to enlarge it. Other attachments appear by name and size.
+
+Use **Add project** (Cmd+O) to register an existing local folder in T3.
+Right-click a sidebar project to rename it, set the default model for new
+chats or archive it. Right-click a chat to rename or archive it. Use
+**Restore from archive** in the title bar to bring back a project or chat.
+Restore an archived project first to see any separately archived chats.
+These changes are shared with other frontends connected to the same T3 server.
+
+When a provider asks for input, choose options or type an answer in the
+composer. Use **Back** and **Next** to review a set of questions, then
+**Submit** to send the answers together. Your ordinary message draft and
+attachments return when the request resolves.
+
+Open **Settings** (Cmd+,) to change the send shortcut, sidebar density,
+text size and conversation width. These preferences are local to Zeron.
+The dialog also shows T3 provider status. Use T3 Code for provider setup,
+credentials and unsupported requests. Use Refresh to reconnect if the
+connection drops. Check the chat before resending after a timeout.
 
 ## Running it
 

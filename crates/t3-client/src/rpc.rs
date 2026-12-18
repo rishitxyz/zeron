@@ -17,7 +17,11 @@ type Reply = mpsc::Sender<Result<Value>>;
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Clone)]
-pub(crate) struct Rpc(mpsc::UnboundedSender<Command>);
+pub(crate) struct Rpc {
+    tx: mpsc::UnboundedSender<Command>,
+    pub(crate) http: reqwest::Client,
+    pub(crate) port: u16,
+}
 
 enum Command {
     Start(String, &'static str, Value, Reply),
@@ -32,7 +36,7 @@ pub(crate) struct Stream {
 
 impl Drop for Stream {
     fn drop(&mut self) {
-        let _ = self.rpc.0.send(Command::Cancel(self.id.clone()));
+        let _ = self.rpc.tx.send(Command::Cancel(self.id.clone()));
     }
 }
 
@@ -87,13 +91,13 @@ impl Rpc {
                 }
             }
         });
-        Ok(Self(tx))
+        Ok(Self { tx, http, port })
     }
 
     pub fn request(&self, method: &'static str, payload: Value) -> Result<Stream> {
         let id = Uuid::new_v4().to_string();
         let (tx, rx) = mpsc::channel(256);
-        self.0
+        self.tx
             .send(Command::Start(id.clone(), method, payload, tx))
             .map_err(|_| anyhow::anyhow!("T3 disconnected"))?;
         Ok(Stream {

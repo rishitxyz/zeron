@@ -724,6 +724,7 @@
         "write": "{n, plural, one {wrote 1 file} other {wrote # files}}",
         "web": "{n, plural, one {searched the web} other {searched the web # times}}",
         "todo": "{n, plural, one {updated the plan} other {updated the plan # times}}",
+        "tool": "{n, plural, one {called 1 tool} other {called # tools}}",
         "agent": "{n, plural, one {ran a subagent} other {ran # subagents}}"
       },
       "failed": "{n} failed",
